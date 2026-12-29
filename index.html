@@ -216,6 +216,18 @@
       return { matches, decks, series, added, skipped, newS, newD, errors };
     }
 
+    /* ── 全データの書き出し（Android 版への引っ越し用。形は android/web/src/backup.js と同じ） ── */
+    function downloadBackup(matches, decks, series){
+      let lastSeries = null; try { lastSeries = localStorage.getItem("sv4-lastSeries"); } catch {}
+      const json = JSON.stringify({ app:"SVT", format:1, from:"web", appVersion:APP_VER,
+        exportedAt:new Date().toISOString(), lastSeries, series, matches, decks });
+      const url = URL.createObjectURL(new Blob([json], { type: "application/json" }));
+      const a = document.createElement("a");
+      a.href = url; a.download = `svt_backup_${today()}.json`;
+      document.body.appendChild(a); a.click(); a.remove();
+      setTimeout(() => URL.revokeObjectURL(url), 10000);
+    }
+
     /* ── 集計ヘルパ ── */
     const winsOf = list => list.filter(m => m.result === "win").length;
     const pct = (w, t) => t ? Math.round(w / t * 100) : null;
@@ -990,6 +1002,12 @@
             {impResult.errors.length > 0 && <div style={{ color:"#d0493a", marginTop:6 }}>
               エラー {impResult.errors.length}件：{impResult.errors.slice(0, 5).join(" / ")}</div>}
           </Card>}
+        </Section>
+
+        <Section title="💾 全データの書き出し">
+          <button onClick={() => { downloadBackup(matches, decks, series); notify("全データを書き出しました"); }}
+            style={{ ...btn("#2a2a38", GOLD), width:"100%" }}>⬇ 全データ（写真も）をJSONで書き出す</button>
+          <div style={{ fontSize:9, color:"#555", marginTop:6 }}>Android版の「バックアップから復元」で読み込めます。このアプリのデータは変わりません。</div>
         </Section>
 
         <Section title="🗑 データ管理">
