@@ -1,0 +1,43 @@
+plugins { id 'com.android.application' }
+
+// 署名鍵はリポジトリに置かない。環境変数（GitHub の Secrets）から読み、なければ release のビルドを止める。
+def ksFile = System.getenv('SVT_KEYSTORE_FILE')
+def ksPass = System.getenv('SVT_KEYSTORE_PASSWORD')
+def hasKey = ksFile && ksPass && new File(ksFile).isFile()
+def buildNo = Integer.parseInt(System.getenv('GITHUB_RUN_NUMBER') ?: '1')
+
+android {
+  namespace 'jp.marionette.svt'
+  compileSdk 34
+  defaultConfig {
+    applicationId 'jp.marionette.svt'
+    minSdk 26
+    targetSdk 34
+    versionCode buildNo
+    versionName "6.0.${buildNo}"
+  }
+  signingConfigs {
+    if (hasKey) {
+      release { storeFile new File(ksFile); storeType 'PKCS12'; storePassword ksPass; keyAlias 'svt'; keyPassword ksPass }
+    }
+  }
+  buildTypes {
+    release { minifyEnabled false; debuggable false; if (hasKey) signingConfig signingConfigs.release }
+    // 開発用。本番のアプリと並べて入れられるように別の ID にする
+    debug { applicationIdSuffix '.debug' }
+  }
+  buildFeatures { buildConfig true }
+  compileOptions { sourceCompatibility JavaVersion.VERSION_17; targetCompatibility JavaVersion.VERSION_17 }
+}
+
+// 画面（JS）は web/ で前もって変換しておく。なければ止める。
+tasks.named('preBuild') {
+  def js = file('src/main/assets/app.js')
+  doFirst {
+    if (!js.isFile()) throw new GradleException('画面のファイルがありません。先に android/web で npm ci && npm run build を実行してください。')
+  }
+}
+gradle.taskGraph.whenReady { graph ->
+  if (!hasKey && graph.allTasks.any { it.project == project && it.name.toLowerCase().contains('release') })
+    throw new GradleException('署名鍵がありません。SVT_KEYSTORE_FILE と SVT_KEYSTORE_PASSWORD を設定してください。')
+}

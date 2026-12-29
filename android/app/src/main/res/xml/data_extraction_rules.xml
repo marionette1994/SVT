@@ -1,0 +1,14 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!-- Android 12 以降。
+     クラウドの自動バックアップは 1 アプリ 25MB までで、超えると全部が止まる。
+     写真を入れると超えうるので、記録（data/）だけを入れ、写真は JSON のバックアップで残す。
+     端末から端末への移行には上限がないので、写真も入れる。 -->
+<data-extraction-rules>
+  <cloud-backup>
+    <include domain="file" path="data/"/>
+  </cloud-backup>
+  <device-transfer>
+    <include domain="file" path="data/"/>
+    <include domain="file" path="photos/"/>
+  </device-transfer>
+</data-extraction-rules>
