@@ -1,0 +1,90 @@
+name: Android APK
+on:
+  push:
+    branches: [main]
+    # Web 版だけの変更では、新しい APK を公開しない
+    paths: ['android/**', '.github/workflows/android.yml']
+  pull_request:
+    # index.html は、CSV の動きが Web 版と同じかを見るテストで読む
+    paths: ['android/**', '.github/workflows/android.yml', 'index.html']
+permissions:
+  contents: read
+jobs:
+  # 署名つきのビルドと確認だけを行う。fork からの PR には Secrets が渡らないので動かさない。
+  build:
+    if: github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name == github.repository
+    runs-on: ubuntu-latest
+    env:
+      # 署名証明書の SHA-256（公開してよい値）。鍵が替わったらここで止まる。
+      EXPECTED_CERT: 5f2abd5c8c5cc09881bd3d519e2be3b1ca629809a1c3179b9ebee0e2ed103b73
+    defaults:
+      run: { working-directory: android }
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+        with: { persist-credentials: false }
+      - uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020 # v4
+        with: { node-version: '22' }
+      - uses: actions/setup-java@cf277c60eb25467037889841efdb72551f06f6c3 # v4
+        with: { distribution: temurin, java-version: '17' }
+      - uses: gradle/actions/setup-gradle@ed408507eac070d1f99cc633dbcf757c94c7933a # v4
+        with: { gradle-version: '8.7' }
+      - name: 画面（JS）のテストと変換
+        working-directory: android/web
+        run: npm ci --no-audit --no-fund && npm test && npm run build
+      - name: 鍵がなければ止まることを確かめる
+        run: |
+          if gradle assembleRelease --dry-run --no-daemon > nokey.log 2>&1; then echo "鍵なしで通ってしまった"; exit 1; fi
+          grep -q '署名鍵がありません' nokey.log
+      - name: release をビルドする
+        env:
+          KEYSTORE_B64: ${{ secrets.SVT_KEYSTORE_B64 }}
+          SVT_KEYSTORE_PASSWORD: ${{ secrets.SVT_KEYSTORE_PASSWORD }}
+          SVT_KEYSTORE_FILE: ${{ runner.temp }}/svt-release.p12
+        run: |
+          if [ -z "$KEYSTORE_B64" ] || [ -z "$SVT_KEYSTORE_PASSWORD" ]; then echo "::error::署名鍵の Secrets がありません"; exit 1; fi
+          trap 'rm -f "$SVT_KEYSTORE_FILE"' EXIT
+          (umask 077; printf %s "$KEYSTORE_B64" | base64 -d > "$SVT_KEYSTORE_FILE")
+          unset KEYSTORE_B64
+          gradle assembleRelease --no-daemon --no-configuration-cache
+          cp app/build/outputs/apk/release/app-release.apk svt.apk
+      - name: 署名・権限・debuggable・版番号を確かめる
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          BT=$(ls -d "$ANDROID_HOME"/build-tools/34* | sort -V | tail -1)
+          "$BT/apksigner" verify --verbose --print-certs svt.apk | tee certs.txt
+          test "$(grep -c 'certificate SHA-256 digest' certs.txt)" = 1
+          grep -q "certificate SHA-256 digest: $EXPECTED_CERT" certs.txt
+          "$BT/aapt2" dump badging svt.apk > badging.txt
+          grep "^package: name='jp.marionette.svt'" badging.txt
+          if grep "^uses-permission" badging.txt; then echo "::error::権限が付いている"; exit 1; fi
+          if grep -q application-debuggable badging.txt; then echo "::error::debuggable になっている"; exit 1; fi
+          if unzip -p svt.apk assets/index.html | grep -E "https?://"; then echo "::error::外のファイルを読んでいる"; exit 1; fi
+          NEW=$(sed -n "s/^package:.*versionCode='\([0-9]*\)'.*/\1/p" badging.txt)
+          OLD=$(gh api "repos/$GITHUB_REPOSITORY/releases?per_page=100" --jq '[.[].tag_name|select(startswith("build-"))|ltrimstr("build-")|tonumber]|max // 0')
+          echo "版番号: 公開済み $OLD → 今回 $NEW"
+          # 同じ実行のやり直し（re-run）は番号が変わらないので、同じ値までは許す
+          if [ "$GITHUB_RUN_ATTEMPT" -gt 1 ]; then test "$NEW" -ge "$OLD"; else test "$NEW" -gt "$OLD"; fi
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
+        with: { name: svt-apk, path: android/svt.apk, retention-days: 7 }
+
+  # Releases に公開するのは main だけ。書き込みの権限はこのジョブだけに渡し、鍵は渡さない。
+  release:
+    needs: build
+    if: github.event_name == 'push' && github.ref == 'refs/heads/main'
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4
+        with: { name: svt-apk }
+      - name: Releases に公開する
+        env:
+          GH_TOKEN: ${{ github.token }}
+          TAG: build-${{ github.run_number }}
+        run: |
+          if gh release view "$TAG" -R "$GITHUB_REPOSITORY" > /dev/null 2>&1; then
+            gh release upload "$TAG" svt.apk --clobber -R "$GITHUB_REPOSITORY"
+          else
+            gh release create "$TAG" svt.apk -R "$GITHUB_REPOSITORY" --target "$GITHUB_SHA" --title "SV戦績 build ${{ github.run_number }}" --notes "Android 版の APK です。入れ方と記録の移し方は README を見てください。"
+          fi

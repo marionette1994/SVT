@@ -1,7 +1,11 @@
-const { useState, useEffect, useRef, useMemo } = React;
+// Web 版（リポジトリの直下の index.html）の画面を Android 用に写したもの。
+// 違うのは、保存先・書き出し・戻るボタン・全データのバックアップだけ。
+import React, { useState, useEffect, useRef, useMemo } from "react";
+import { createRoot } from "react-dom/client";
+import * as store from "./store.js";
+import { backupParts, parseBackup } from "./backup.js";
 
 /* ── 定数 ── */
-const APP_VER = "6.0";
 const CLASSES = [
   { id:"elf",    name:"エルフ",     color:"#3d9e4f", bg:"#1a3d22", icon:"🌿" },
   { id:"royal",  name:"ロイヤル",   color:"#4a7fd4", bg:"#1a2a4a", icon:"⚔️" },
@@ -13,17 +17,19 @@ const CLASSES = [
 ];
 const cls = id => CLASSES.find(c => c.id === id);
 const GOLD = "#c9a84c";
-const MK = "sv4-m", DK = "sv4-d", SK = "sv4-s";
 
-/* ── ストレージ ── */
-async function load(k){
-  try { const r = await window.storage.get(k); return r && r.value ? JSON.parse(r.value) : []; }
-  catch { return []; }
+/* ── 戻るボタン ── 開いているものを内側から 1 つずつ閉じる。閉じるものがなければアプリを出る */
+const backStack = [];
+function useBack(active, fn){
+  const f = useRef(); f.current = fn;
+  useEffect(() => {
+    if (!active) return;
+    const h = () => f.current();
+    backStack.push(h);
+    return () => { backStack.splice(backStack.indexOf(h), 1); };
+  }, [active]);
 }
-async function save(k, v){
-  try { await window.storage.set(k, JSON.stringify(v)); return true; }
-  catch(e){ alert("保存に失敗しました（容量不足の可能性）。\nスクショ画像を減らすか、CSVでバックアップしてください。"); return false; }
-}
+window.svtBack = () => { const h = backStack[backStack.length - 1]; if (!h) return false; h(); return true; };
 
 /* ── 画像圧縮（最大900px / JPEG 75%） ── */
 function compress(file){
@@ -68,7 +74,7 @@ const today = () => { const d = new Date(); return `${d.getFullYear()}-${pad(d.g
 /* ── CSV ── */
 const CSV_HEADER = ["日時","シリーズ","結果","先攻後攻","自分のデッキ","自分のクラス","相手のクラス","相手のデッキタイプ"];
 
-function downloadCSV(matches, series, filter){
+function buildCSV(matches, series, filter){
   let list = matches, label = "all";
   if (filter === "none") { list = matches.filter(m => !m.seriesId); label = "未指定"; }
   else if (filter !== "all") {
@@ -88,14 +94,8 @@ function downloadCSV(matches, series, filter){
     m.oppType || "",
   ].map(esc).join(","));
   const csv = "﻿" + [CSV_HEADER.map(esc).join(","), ...rows].join("\r\n");
-  const blob = new Blob([csv], { type: "text/csv;charset=utf-8" });
-  const url = URL.createObjectURL(blob);
-  const a = document.createElement("a");
   const safe = label.replace(/[\\/:*?"<>|]/g, "_");
-  a.href = url; a.download = `shadowverse_${safe}_${today()}.csv`;
-  document.body.appendChild(a); a.click(); a.remove();
-  setTimeout(() => URL.revokeObjectURL(url), 1000);
-  return list.length;
+  return { csv, name: `shadowverse_${safe}_${today()}.csv`, count: list.length };
 }
 
 function parseCSV(text){
@@ -257,14 +257,23 @@ function App(){
   const [modalImg, setModalImg] = useState(null);
   const toastT = useRef();
 
-  useEffect(() => { (async () => {
-    setMatches(await load(MK)); setDecks(await load(DK)); setSeries(await load(SK)); setReady(true);
-  })(); }, []);
+  useEffect(() => {
+    const d = store.loadAll();
+    setMatches(d.matches); setDecks(d.decks); setSeries(d.series); setReady(true);
+    if (d.from === "prev") alert("保存ファイルが壊れていたため、1つ前の内容を読み込みました。最後の操作が残っているか確かめてください。");
+    if (d.from === "broken") alert("保存ファイルを読み込めませんでした。\n「設定」の「バックアップから復元」で戻してください。");
+  }, []);
+  useBack(tab !== "rec", () => setTab("rec"));
+  useBack(!!modalImg, () => setModalImg(null));
 
   const notify = m => { setToast(m); clearTimeout(toastT.current); toastT.current = setTimeout(() => setToast(""), 2200); };
-  const saveM = v => { setMatches(v); save(MK, v); };
-  const saveD = v => { setDecks(v); save(DK, v); };
-  const saveS = v => { setSeries(v); save(SK, v); };
+  const saveM = v => { setMatches(v); store.save({ matches: v }); };
+  const saveD = v => {
+    try { v = store.storePhotos(v); }
+    catch { alert("写真を保存できませんでした（端末の空き容量不足の可能性）。"); return false; }
+    setDecks(v); store.save({ decks: v }); return true;
+  };
+  const saveS = v => { setSeries(v); store.save({ series: v }); };
 
   if (!ready) return <div id="boot">読み込み中…</div>;
 
@@ -320,13 +329,13 @@ function App(){
 /* ══════════════ 記録タブ ══════════════ */
 function useLastSeries(series){
   const [sid, setSid] = useState(() => {
-    try { const v = localStorage.getItem("sv4-lastSeries"); if (v && series.some(s => s.id === v)) return v; } catch {}
+    const v = store.getLast(); if (v && series.some(s => s.id === v)) return v;
     return series.length ? series[series.length - 1].id : null;
   });
   useEffect(() => {
     if (sid && !series.some(s => s.id === sid)) setSid(series.length ? series[series.length-1].id : null);
   }, [series]);
-  const set = v => { setSid(v); try { localStorage.setItem("sv4-lastSeries", v); } catch {} };
+  const set = v => { setSid(v); store.save({ last: v }); };
   return [sid, set];
 }
 
@@ -453,6 +462,7 @@ function HistoryTab({ matches, decks, series, saveM, notify }){
   const [filter, setFilter] = useState("all");
   const [editId, setEditId] = useState(null);
   const [limit, setLimit] = useState(50);
+  useBack(editId != null, () => setEditId(null));
 
   const list = filter === "all" ? matches : filter === "none" ? matches.filter(m => !m.seriesId)
     : matches.filter(m => m.seriesId === filter);
@@ -722,7 +732,7 @@ function DecksTab({ matches, decks, series, saveD, notify, setModalImg }){
     if (!cid) return notify("クラスを選んでください");
     const n = name.trim() || cls(cid).name;
     if (decks.some(d => d.seriesId === regTarget && d.classId === cid && d.name === n)) return notify("同じデッキが既にあります");
-    saveD([...decks, { id: "d" + Date.now(), name: n, classId: cid, seriesId: regTarget, img }]);
+    if (!saveD([...decks, { id: "d" + Date.now(), name: n, classId: cid, seriesId: regTarget, img }])) return;
     setName(""); setImg(null); setCid(null); notify("デッキを登録しました");
   }
   function moveDeck(id, dir){
@@ -784,6 +794,7 @@ function DecksTab({ matches, decks, series, saveD, notify, setModalImg }){
 function DeckRow({ d, series, matches, first, last, onUp, onDown, onDel, onPatch, setModalImg, notify }){
   const [editing, setEditing] = useState(false);
   const [nm, setNm] = useState(d.name);
+  useBack(editing, () => setEditing(false));
   const fileRef = useRef();
   const c = cls(d.classId), s = series.find(x => x.id === d.seriesId);
   const ms = matches.filter(m => m.deckId === d.id), w = winsOf(ms);
@@ -791,7 +802,7 @@ function DeckRow({ d, series, matches, first, last, onUp, onDown, onDel, onPatch
     color: dis ? "#2a2a30" : "#888", cursor: dis ? "default" : "pointer" });
   async function pick(e){
     const f = e.target.files?.[0]; if (!f) return;
-    try { onPatch({ img: await compress(f) }); notify("画像を更新しました"); } catch { notify("画像の読み込みに失敗しました"); }
+    try { if (onPatch({ img: await compress(f) })) notify("画像を更新しました"); } catch { notify("画像の読み込みに失敗しました"); }
     e.target.value = "";
   }
   return <div style={{ background:"#111118", border:`1px solid ${editing ? GOLD + "66" : "#1c1c24"}`,
@@ -843,7 +854,9 @@ function SettingsTab({ matches, decks, series, saveM, saveD, saveS, notify }){
   const [exportSel, setExportSel] = useState("all");
   const [impMode, setImpMode] = useState("merge");
   const [impResult, setImpResult] = useState(null);
-  const fileRef = useRef();
+  const [busy, setBusy] = useState(false);
+  const fileRef = useRef(), backupRef = useRef();
+  useBack(renId != null, () => setRenId(null));
 
   function addSeries(){
     const n = sName.trim(); if (!n) return;
@@ -877,7 +890,8 @@ function SettingsTab({ matches, decks, series, saveM, saveD, saveS, notify }){
     fr.onload = () => {
       const r = importCSV(fr.result, { matches, decks, series }, impMode);
       if (r.error) { alert(r.error); return; }
-      saveS(r.series); saveD(r.decks); saveM(r.matches);
+      if (!saveD(r.decks)) return;
+      saveS(r.series); saveM(r.matches);
       setImpResult(r); notify(`${r.added}件を取り込みました`);
     };
     fr.readAsText(f, "utf-8");
@@ -889,7 +903,42 @@ function SettingsTab({ matches, decks, series, saveM, saveD, saveS, notify }){
     saveM([]); saveD([]); saveS([]); notify("全データを削除しました");
   }
 
-  let usage = 0; try { [MK,DK,SK].forEach(k => usage += (localStorage.getItem(k) || "").length); } catch {}
+  async function output(name, mime, parts, done){
+    setBusy(true);
+    try {
+      const r = await store.exportFile(name, mime, parts);
+      if (r === "ok") notify(done);
+      if (r === "error") alert("ファイルを保存できませんでした。保存先と空き容量を確かめてください。");
+    } finally { setBusy(false); }
+  }
+  function exportCSV(){
+    const { csv, name, count } = buildCSV(matches, series, exportSel);
+    output(name, "text/csv", [csv], `${count}件を出力しました`);
+  }
+  function exportBackup(){
+    const lost = decks.filter(d => d.img && !store.photoData(d.img)).length;
+    if (lost && !confirm(`写真${lost}枚を読めません。その写真を除いてバックアップしますか？`)) return;
+    const t = new Date(), name = `svt_backup_${today()}_${pad(t.getHours())}${pad(t.getMinutes())}.json`;
+    output(name, "application/json", backupParts({ matches, decks, series, last: store.getLast() },
+      { appVersion: store.version(), photoData: store.photoData }), "バックアップを保存しました");
+  }
+  function onBackup(e){
+    const f = e.target.files?.[0]; if (!f) return;
+    const fr = new FileReader();
+    fr.onerror = () => alert("ファイルを読み込めませんでした");
+    fr.onload = () => {
+      const r = parseBackup(fr.result, CLASSES.map(c => c.id));
+      if (r.error) { alert(r.error); return; }
+      const cnt = (m, d, s) => `戦績${m.length}件・デッキ${d.length}件（写真${d.filter(x => x.img).length}枚）・シリーズ${s.length}件`;
+      if (!confirm(`現在の全データを、バックアップの内容に置き換えます。よろしいですか？\n\n現在：${cnt(matches, decks, series)}\nバックアップ：${cnt(r.matches, r.decks, r.series)}`
+        + (r.badPhotos ? `\n\n※読めない写真${r.badPhotos}枚は入りません` : ""))) return;
+      if (!saveD(r.decks)) return; // 写真を書けなければ、何も置き換えない
+      saveS(r.series); saveM(r.matches); store.save({ last: r.last });
+      setImpResult(null); setExportSel("all"); notify("バックアップから復元しました");
+    };
+    fr.readAsText(f, "utf-8");
+    e.target.value = "";
+  }
 
   return <div>
     <Section title="📘 シリーズ管理">
@@ -927,7 +976,7 @@ function SettingsTab({ matches, decks, series, saveM, saveD, saveS, notify }){
         {matches.some(m => !m.seriesId) && <Chip sel={exportSel === "none"} color="#c0392b" onClick={() => setExportSel("none")}>
           未指定（{matches.filter(m => !m.seriesId).length}）</Chip>}
       </div>
-      <button disabled={!exportCount} onClick={() => { const n = downloadCSV(matches, series, exportSel); notify(`${n}件を出力しました`); }}
+      <button disabled={!exportCount || busy} onClick={exportCSV}
         style={{ ...btn(exportCount ? "#2a2a38" : "#16161e", exportCount ? GOLD : "#444"), width:"100%" }}>
         ⬇ CSVをダウンロード（{exportCount}件）</button>
       <div style={{ fontSize:9, color:"#555", marginTop:6 }}>UTF-8 BOM付き（Excelで文字化けしません）</div>
@@ -949,18 +998,27 @@ function SettingsTab({ matches, decks, series, saveM, saveD, saveS, notify }){
       </Card>}
     </Section>
 
+    <Section title="💾 全データのバックアップ">
+      <div style={{ display:"flex", gap:8 }}>
+        <button disabled={busy} onClick={exportBackup} style={{ ...btn("#2a2a38", GOLD), flex:1 }}>⬇ バックアップを保存</button>
+        <button disabled={busy} onClick={() => backupRef.current.click()} style={{ ...btn("#2a2a38", GOLD), flex:1 }}>📂 バックアップから復元</button>
+      </div>
+      <input ref={backupRef} type="file" accept=".json,application/json" onChange={onBackup} style={{ display:"none" }} />
+      <div style={{ fontSize:9, color:"#555", marginTop:6 }}>CSVに入らないデッキの写真・並び順なども含む、JSONファイル1つです。復元すると今のデータは置き換わります。</div>
+    </Section>
+
     <Section title="🗑 データ管理">
       <div style={{ fontSize:10, color:"#666", marginBottom:8 }}>
-        戦績 {matches.length}件 · デッキ {decks.length}件 · シリーズ {series.length}件 · 使用量 約{(usage / 1024 / 1024 * 2).toFixed(2)}MB
+        戦績 {matches.length}件 · デッキ {decks.length}件 · シリーズ {series.length}件 · 使用量 約{store.usageMB().toFixed(2)}MB
       </div>
       <button onClick={wipe} style={{ ...btn("#2a1010", "#d0493a"), width:"100%" }}>全データを削除</button>
     </Section>
 
     <div style={{ textAlign:"center", fontSize:9, color:"#444", marginTop:20, lineHeight:1.8 }}>
-      <div>📦 PWA版 v{APP_VER}</div>
+      <div>📦 Android版 v{store.version()}</div>
       <div>Shadowverse は Cygames の商標です</div>
     </div>
   </div>;
 }
 
-ReactDOM.createRoot(document.getElementById("root")).render(<App />);
+createRoot(document.getElementById("root")).render(<App />);

@@ -1,0 +1,23 @@
+<!DOCTYPE html>
+<html lang="ja">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover" />
+  <meta http-equiv="Content-Security-Policy" content="default-src 'none'; script-src 'self'; style-src 'unsafe-inline'; img-src 'self' data:" />
+  <title>SV戦績トラッカー</title>
+  <style>
+    * { box-sizing: border-box; -webkit-tap-highlight-color: transparent; }
+    html, body { margin: 0; padding: 0; background: #0a0a0f; color: #ddd;
+      font-family: -apple-system, "Hiragino Sans", "Noto Sans JP", sans-serif; }
+    body { padding-bottom: env(safe-area-inset-bottom); }
+    input, select, button, textarea { font-family: inherit; }
+    input:focus, textarea:focus { outline: 1px solid #c9a84c; }
+    ::-webkit-scrollbar { width: 4px; } ::-webkit-scrollbar-thumb { background: #333; border-radius: 2px; }
+    #boot { display:flex; align-items:center; justify-content:center; height:100vh; color:#c9a84c; font-size:13px; }
+  </style>
+</head>
+<body>
+  <div id="root"><div id="boot">読み込み中…</div></div>
+  <script src="app.js"></script>
+</body>
+</html>
